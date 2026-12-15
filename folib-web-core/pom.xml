@@ -141,6 +141,14 @@
     </build>
 
     <dependencies>
+        <!-- 主源码使用 org.springframework.mock.web（MockHttpServletRequest 等），
+             该包属于 spring-test，必须是 compile scope 才能参与主源码编译 -->
+        <dependency>
+            <groupId>org.springframework</groupId>
+            <artifactId>spring-test</artifactId>
+            <version>6.2.5</version>
+            <scope>compile</scope>
+        </dependency>
         <dependency>
             <groupId>com.folib</groupId>
             <artifactId>folib-core</artifactId>
