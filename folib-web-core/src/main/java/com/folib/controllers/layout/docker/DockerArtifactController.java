@@ -175,7 +175,7 @@ public class DockerArtifactController extends BaseArtifactController {
     @ApiResponses(value = {@ApiResponse(code = 200, message = "token."),
             @ApiResponse(code = 500, message = "An error occurred.")})
     @PreAuthorize("hasAuthority('ARTIFACTS_VIEW')")
-    @RequestMapping(value = {"/v2/token"}, method = {RequestMethod.GET, RequestMethod.POST})
+    @RequestMapping(value = {"/v2/token"}, method = {RequestMethod.GET, RequestMethod.POST}, params = {"!grant_type"})
     public ResponseEntity<Object> token(HttpServletRequest request, HttpServletResponse response, @RequestParam(value = "username", required = false) String username, @RequestParam(value = "password", required = false) String password, @RequestParam(value = "scope", required = false) String scope) {
         try {
             SecurityContext securityContext = SecurityContextHolder.getContext();
@@ -218,6 +218,96 @@ public class DockerArtifactController extends BaseArtifactController {
             logger.error(e.getMessage(), e);
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(e.getMessage());
         }
+    }
+
+    /**
+     * OAuth2 token endpoint, following the Docker Registry V2 token specification.
+     * <p>
+     * The artifact promotion process pushes images with jib and calls
+     * {@code addCredential("<token>", securityToken)}. jib treats the credential as an OAuth2 refresh
+     * token and posts {@code grant_type=refresh_token&refresh_token=...} to this endpoint. The plain
+     * token endpoint above only reads the identity from the Authorization header, so such a request was
+     * handled as an anonymous request and the client received an anonymous token, which is not allowed
+     * to deploy artifacts.
+     *
+     * @param request      request
+     * @param response     response
+     * @param grantType    grant type, refresh_token or password
+     * @param refreshToken refresh token, the token issued by Folib
+     * @param username     user name, only used by the password grant
+     * @param password     password, only used by the password grant
+     * @param scope        requested scope
+     * @return access token
+     */
+    @ApiOperation(value = "v2 token (OAuth2)")
+    @ApiResponses(value = {@ApiResponse(code = 200, message = "token."),
+            @ApiResponse(code = 400, message = "unsupported grant type."),
+            @ApiResponse(code = 401, message = "invalid token or credentials.")})
+    @PreAuthorize("permitAll()")
+    @RequestMapping(value = {"/v2/token"}, method = {RequestMethod.POST}, params = {"grant_type"})
+    public ResponseEntity<Object> oauth2Token(HttpServletRequest request, HttpServletResponse response,
+                                              @RequestParam(value = "grant_type", required = false) String grantType,
+                                              @RequestParam(value = "refresh_token", required = false) String refreshToken,
+                                              @RequestParam(value = "username", required = false) String username,
+                                              @RequestParam(value = "password", required = false) String password,
+                                              @RequestParam(value = "scope", required = false) String scope) {
+        try {
+            response.setHeader(DockerHeaderEnum.DOCKER_DISTRIBUTION_API_VERSION.key(), DockerHeaderEnum.DOCKER_DISTRIBUTION_API_VERSION.value());
+            int expireSeconds = 7200;
+            if (StringUtils.equals("refresh_token", grantType)) {
+                if (StringUtils.isBlank(refreshToken)) {
+                    return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(errMsg("UNSUPPORTED_GRANT_TYPE", "refresh_token is required."));
+                }
+                String subject;
+                try {
+                    // 校验 refresh_token 的签名与有效期
+                    subject = securityTokenProvider.getClaims(refreshToken, true).getSubject();
+                } catch (Exception e) {
+                    logger.warn("OAuth2 refresh_token grant failed, invalid refresh token: {}", e.getMessage());
+                    return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(unAuth());
+                }
+                if (StringUtils.isBlank(subject) || GlobalConstants.ANONYMOUS_TOKEN_KEY.equals(subject)) {
+                    logger.warn("OAuth2 refresh_token grant failed, invalid subject [{}]", subject);
+                    return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(unAuth());
+                }
+                User user = userService.findByUsername(subject);
+                if (Objects.isNull(user) || Boolean.FALSE.equals(user.isEnabled())) {
+                    logger.warn("OAuth2 refresh_token grant failed, unknown or disabled user [{}]", subject);
+                    return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(unAuth());
+                }
+                String token = userService.generateSecurityToken(subject, expireSeconds);
+                logger.info("OAuth2 refresh_token grant issued token for [{}]", subject);
+                return ResponseEntity.ok(tokenResponse(token, scope, expireSeconds));
+            }
+            if (StringUtils.equals("password", grantType)) {
+                if (StringUtils.isBlank(username) || StringUtils.isBlank(password)) {
+                    return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(errMsg("UNAUTHORIZED", "username and password are required."));
+                }
+                try {
+                    authenticationManager.authenticate(new PasswordAuthentication(username, password));
+                } catch (Exception e) {
+                    logger.warn("OAuth2 password grant failed for [{}]: {}", username, e.getMessage());
+                    return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(unAuth());
+                }
+                String token = userService.generateSecurityToken(username, expireSeconds);
+                logger.info("OAuth2 password grant issued token for [{}]", username);
+                return ResponseEntity.ok(tokenResponse(token, scope, expireSeconds));
+            }
+            return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(errMsg("UNSUPPORTED_GRANT_TYPE", String.format("grant type [%s] is not supported.", grantType)));
+        } catch (Exception e) {
+            logger.error(e.getMessage(), e);
+            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(e.getMessage());
+        }
+    }
+
+    private Map<String, Object> tokenResponse(String token, String scope, int expireSeconds) {
+        JSONObject resultData = new JSONObject();
+        resultData.put("access_token", token);
+        resultData.put("token", token);
+        resultData.put("token_type", "Bearer");
+        resultData.put("expires_in", expireSeconds);
+        resultData.put("scope", scope);
+        return resultData;
     }
 
     /**
