@@ -19,6 +19,9 @@
         :activeKey="settingTabActiveKey"
         @change="settingTabChange($event)"
       >
+      <a-tab-pane :key="1" :tab="$t('Storage.VisibilityRange')">
+        <VisibilityScope v-if="settingTabActiveKey === 1" :folibRepository="this.folibRepository" :settingVisible="settingVisible" @settingDrawerClose="settingDrawerClose"></VisibilityScope>
+      </a-tab-pane>
       <a-tab-pane :key="2" :tab="$t('Storage.TimingPolicy')">
         <CronTask v-if="settingTabActiveKey === 2" :folibRepository="this.folibRepository" @settingDrawerClose="settingDrawerClose"></CronTask>
       </a-tab-pane>
@@ -31,6 +34,7 @@ import {
   getStorageAndRepositoryPermission
 } from "@/api/folib"
 import { hasRole, isAdmin, isAnonymous, isLogin } from '@/utils/permission'
+import VisibilityScope from "./VisibilityScope.vue"
 import CronTask from "../Cron/index.vue"
 import UnionRepository from "../UnionRepository/index.vue"
 
@@ -52,6 +56,7 @@ export default {
     }
   },
   components: {
+    VisibilityScope,
     CronTask,
     UnionRepository
   },
